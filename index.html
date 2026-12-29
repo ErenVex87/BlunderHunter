@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BlunderHunter — 2250 Elo</title>
+  <link rel="stylesheet" href="https://unpkg.com" />
+  <style>
+    body {
+      background-color: #161512;
+      color: #bababa;
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+      margin: 0;
+    }
+    .container {
+      display: flex;
+      gap: 24px;
+      flex-wrap: wrap;
+      justify-content: center;
+      align-items: flex-start;
+      padding: 20px;
+    }
+    #board {
+      width: 480px;
+      max-width: 90vw;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.6);
+    }
+    .panel {
+      background: #262421;
+      border-radius: 8px;
+      padding: 20px;
+      width: 320px;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.4);
+    }
+    .bot-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid #3c3934;
+      padding-bottom: 12px;
+      margin-bottom: 12px;
+    }
+    .bot-name {
+      font-size: 1.2rem;
+      font-weight: bold;
+      color: #fff;
+    }
+    .elo-badge {
+      background: #b58863;
+      color: #161512;
+      font-weight: bold;
+      padding: 3px 8px;
+      border-radius: 4px;
+      font-size: 0.9rem;
+    }
+    .reaction-box {
+      background: #161512;
+      border-left: 3px solid #b58863;
+      padding: 12px;
+      min-height: 60px;
+      border-radius: 4px;
+      margin-bottom: 16px;
+      font-style: italic;
+      color: #e0e0e0;
+    }
+    .pgn-box {
+      background: #1e1c19;
+      padding: 10px;
+      height: 180px;
+      overflow-y: auto;
+      font-family: monospace;
+      font-size: 0.9rem;
+      border-radius: 4px;
+      margin-bottom: 16px;
+      line-height: 1.5;
+    }
+    .controls {
+      display: flex;
+      gap: 10px;
+    }
+    button {
+      flex: 1;
+      background: #363431;
+      color: #fff;
+      border: none;
+      padding: 10px;
+      border-radius: 4px;
+      cursor: pointer;
+      font-weight: bold;
+      transition: background 0.2s;
+    }
+    button:hover {
+      background: #4a4743;
+    }
+  </style>
+</head>
+<body>
+
+<div class="container">
+  <div id="board"></div>
+
+  <div class="panel">
+    <div class="bot-header">
+      <span class="bot-name">BlunderHunter</span>
+      <span class="elo-badge">2250 ELO</span>
+    </div>
+
+    <div class="reaction-box" id="reaction-text">
+      Motor hazırlanıyor...
+    </div>
+
+    <div class="pgn-box" id="pgn-history"></div>
+
+    <div class="controls">
+      <button id="reset-btn">Yeni Oyun</button>
+      <button id="flip-btn">Tahtayı Çevir</button>
+    </div>
+  </div>
+</div>
+
+<script src="https://jquery.com"></script>
+<script src="https://cloudflare.com"></script>
+<script src="https://unpkg.com"></script>
+
+<script>
+  const game = new Chess();
+  let board = null;
+  let stockfish = null;
+  let isEngineReady = false;
+  let lastEvalCp = 0;
+
+  async function initStockfish() {
+    const response = await fetch('https://cloudflare.com');
+    const scriptText = await response.text();
+    const blob = new Blob([scriptText], { type: 'application/javascript' });
+    stockfish = new Worker(URL.createObjectURL(blob));
+
+    stockfish.onmessage = function (event) {
+      const line = event.data;
+
+      if (line === 'uciok') {
+        stockfish.postMessage('setoption name UCI_LimitStrength value true');
+        stockfish.postMessage('setoption name UCI_Elo value 2250');
+        stockfish.postMessage('isready');
+      } else if (line === 'readyok') {
+        isEngineReady = true;
+        document.getElementById('reaction-text').innerText = "Hazırım. İlk hamleni yap.";
+      } else if (line.startsWith('info') && line.includes('score cp')) {
+        const match = line.match(/score cp (-?\d+)/);
+        if (match) {
+          lastEvalCp = parseInt(match[1], 10);
+        }
+      } else if (line.startsWith('bestmove')) {
+        const moveStr = line.split(' ')[1];
+        if (moveStr && moveStr !== '(none)') {
+          const from = moveStr.substring(0, 2);
+          const to = moveStr.substring(2, 4);
+          const promotion = moveStr.length > 4 ? moveStr[4] : 'q';
+
+          game.move({ from, to, promotion });
+          board.position(game.fen());
+          updateStatus();
+          handleBotReaction(lastEvalCp);
+        }
+      }
+    };
+
+    stockfish.postMessage('uci');
+  }
+
+  function handleBotReaction(evalCp) {
+    if (game.in_checkmate()) {
+      document.getElementById('reaction-text').innerText = "Şah mat. Oyun bitti.";
+    } else if (game.in_draw()) {
+      document.getElementById('reaction-text').innerText = "Berabere.";
+    } else {
+      document.getElementById('reaction-text').innerText = "Sıra sende.";
+    }
+  }
+
+  function onDragStart(source, piece) {
+    if (game.game_over() || !isEngineReady) return false;
+    if ((game.turn() === 'w' && piece.search(/^b/) !== -1) ||
+        (game.turn() === 'b' && piece.search(/^w/) !== -1)) {
+      return false;
+    }
+  }
+
+  function onDrop(source, target) {
+    const move = game.move({
+      from: source,
+      to: target,
+      promotion: 'q'
+    });
+
+    if (move === null) return 'snapback';
+
+    updateStatus();
+    makeEngineMove();
+  }
+
+  function onSnapEnd() {
+    board.position(game.fen());
+  }
+
+  function makeEngineMove() {
+    if (game.game_over()) return;
+    document.getElementById('reaction-text').innerText = "Düşünüyor...";
+    stockfish.postMessage('position fen ' + game.fen());
+    stockfish.postMessage('go movetime 800');
+  }
+
+  function updateStatus() {
+    const pgnEl = document.getElementById('pgn-history');
+    pgnEl.innerText = game.pgn();
+    pgnEl.scrollTop = pgnEl.scrollHeight;
+  }
+
+  const config = {
+    draggable: true,
+    position: 'start',
+    pieceTheme: 'https://lichess1.org{piece}.svg',
+    onDragStart: onDragStart,
+    onDrop: onDrop,
+    onSnapEnd: onSnapEnd
+  };
+
+  board = Chessboard('board', config);
+  initStockfish();
+
+  document.getElementById('reset-btn').addEventListener('click', () => {
+    game.reset();
+    board.start();
+    updateStatus();
+    document.getElementById('reaction-text').innerText = "Yeni oyun başladı. Hamleni yap.";
+  });
+
+  document.getElementById('flip-btn').addEventListener('click', () => {
+    board.flip();
+    if (board.orientation() === 'black' && game.turn() === 'w') {
+      makeEngineMove();
+    }
+  });
+</script>
+
+</body>
+</html>
