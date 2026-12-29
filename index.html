@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BlunderHunter — 2250 Elo</title>
+  <style>
+    * { box-sizing: border-box; user-select: none; }
+    body { background: #161512; color: #bababa; font-family: sans-serif; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; }
+    .container { display: flex; gap: 24px; flex-wrap: wrap; justify-content: center; padding: 20px; }
+    .board { width: 480px; height: 480px; max-width: 92vw; max-height: 92vw; display: grid; grid-template-columns: repeat(8, 1fr); border-radius: 4px; overflow: hidden; box-shadow: 0 8px 24px rgba(0,0,0,0.7); }
+    .sq { display: flex; justify-content: center; align-items: center; position: relative; font-size: 46px; line-height: 1; }
+    .light { background: #f0d9b5; }
+    .dark { background: #b58863; }
+    .sel { background: rgba(205, 210, 106, 0.85) !important; }
+    .dot::after { content: ''; width: 26%; height: 26%; background: rgba(20, 85, 30, 0.45); border-radius: 50%; position: absolute; pointer-events: none; }
+    .piece { width: 88%; height: 88%; display: flex; justify-content: center; align-items: center; cursor: grab; }
+    .w-piece { color: #ffffff; text-shadow: 0 2px 3px rgba(0,0,0,0.85), 0 0 2px #000; }
+    .b-piece { color: #1a1a1a; text-shadow: 0 1px 2px rgba(255,255,255,0.4); }
+    .panel { background: #262421; border-radius: 8px; padding: 20px; width: 320px; }
+    .header { display: flex; justify-content: space-between; border-bottom: 1px solid #3c3934; padding-bottom: 12px; margin-bottom: 12px; font-weight: bold; color: #fff; font-size: 1.2rem; }
+    .elo { background: #b58863; color: #161512; padding: 2px 8px; border-radius: 4px; font-size: 0.9rem; }
+    .msg { background: #161512; border-left: 3px solid #b58863; padding: 12px; min-height: 55px; margin-bottom: 16px; font-style: italic; color: #fff; }
+    .pgn { background: #1e1c19; padding: 10px; height: 180px; overflow-y: auto; font-family: monospace; margin-bottom: 16px; line-height: 1.5; }
+    .btns { display: flex; gap: 10px; }
+    button { flex: 1; background: #363431; color: #fff; border: none; padding: 10px; border-radius: 4px; cursor: pointer; font-weight: bold; }
+    button:hover { background: #4a4743; }
+  </style>
+</head>
+<body>
+<div class="container">
+  <div class="board" id="board"></div>
+  <div class="panel">
+    <div class="header"><span>BlunderHunter</span><span class="elo">2250 ELO</span></div>
+    <div class="msg" id="status">Motor hazırlanıyor...</div>
+    <div class="pgn" id="pgn"></div>
+    <div class="btns">
+      <button id="reset">Yeni Oyun</button>
+      <button id="flip">Tahtayı Çevir</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  const H = 'https://';
+  const chessUrl = H + 'https://cloudflare.com';
+  const sfUrl = H + 'https://cloudflare.com';
+
+  const ICONS = {
+    wP: '♟', wN: '♞', wB: '♝', wR: '♜', wQ: '♛', wK: '♚',
+    bP: '♟', bN: '♞', bB: '♝', bR: '♜', bQ: '♛', bK: '♚'
+  };
+
+  function loadScript(src) {
+    return new Promise((res, rej) => {
+      const s = document.createElement('script');
+      s.src = src;
+      s.onload = res;
+      s.onerror = rej;
+      document.head.appendChild(s);
+    });
+  }
+
+  async function startApp() {
+    const statusEl = document.getElementById('status');
+    const boardEl = document.getElementById('board');
+    const pgnEl = document.getElementById('pgn');
+
+    await loadScript(chessUrl);
+    const game = new Chess();
+    let flipped = false, sel = null, sf = null, ready = false;
+
+    function draw() {
+      boardEl.innerHTML = '';
+      const b = game.board();
+      const moves = sel ? game.moves({ square: sel, verbose: true }).map(m => m.to) : [];
+
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const row = flipped ? 7 - r : r;
+          const col = flipped ? 7 - c : c;
+          const sq = String.fromCharCode(97 + col) + (8 - row);
+          const div = document.createElement('div');
+          div.className = 'sq ' + ((row + col) % 2 === 0 ? 'light' : 'dark');
+          if (sel === sq) div.classList.add('sel');
+          if (moves.includes(sq)) div.classList.add('dot');
+
+          div.ondragover = e => e.preventDefault();
+          div.ondrop = e => { e.preventDefault(); tryMove(e.dataTransfer.getData('text'), sq); };
+          div.onclick = () => {
+            if (sel && sel !== sq && tryMove(sel, sq)) return;
+            sel = sel === sq ? null : sq;
+            draw();
+          };
+
+          const p = b[row][col];
+          if (p) {
+            const span = document.createElement('div');
+            span.className = 'piece ' + (p.color === 'w' ? 'w-piece' : 'b-piece');
+            span.innerText = ICONS[p.color + p.type.toUpperCase()];
+            span.draggable = true;
+            span.ondragstart = e => {
+              const me = flipped ? 'b' : 'w';
+              if (!ready || p.color !== me || game.turn() !== me) { e.preventDefault(); return; }
+              sel = sq;
+              e.dataTransfer.setData('text', sq);
+            };
+            div.appendChild(span);
+          }
+          boardEl.appendChild(div);
+        }
+      }
+    }
+
+    function aiMove() {
+      if (game.game_over()) return;
+      statusEl.innerText = 'Düşünüyor...';
+      sf.postMessage('position fen ' + game.fen());
+      sf.postMessage('go movetime 800');
+    }
+
+    function tryMove(from, to) {
+      const me = flipped ? 'b' : 'w';
+      if (!ready || game.isGameOver() || game.turn() !== me) return false;
+      if (!game.move({ from, to, promotion: 'q' })) return false;
+      sel = null;
+      draw();
+      pgnEl.innerText = game.pgn();
+      aiMove();
+      return true;
+    }
+
+    draw();
+
+    const sfCode = await (await fetch(sfUrl)).text();
+    sf = new Worker(URL.createObjectURL(new Blob([sfCode], { type: 'application/javascript' })));
+    sf.onmessage = e => {
+      if (e.data === 'uciok') {
+        sf.postMessage('setoption name UCI_LimitStrength value true');
+        sf.postMessage('setoption name UCI_Elo value 2250');
+        sf.postMessage('isready');
+      } else if (e.data === 'readyok') {
+        ready = true;
+        statusEl.innerText = 'Hazırım. İlk hamleni yap.';
+      } else if (e.data.startsWith('bestmove')) {
+        const m = e.data.split(' ')[1];
+        if (m && m !== '(none)') {
+          game.move({ from: m.slice(0, 2), to: m.slice(2, 4), promotion: m[4] || 'q' });
+          draw();
+          pgnEl.innerText = game.pgn();
+          statusEl.innerText = game.in_checkmate() ? 'Şah mat!' : (game.in_draw() ? 'Berabere.' : 'Sıra sende.');
+        }
+      }
+    };
+    sf.postMessage('uci');
+
+    document.getElementById('reset').onclick = () => { game.reset(); sel = null; draw(); pgnEl.innerText = ''; statusEl.innerText = 'Yeni oyun başladı.'; if (flipped) aiMove(); };
+    document.getElementById('flip').onclick = () => { flipped = !flipped; sel = null; draw(); if ((flipped ? 'b' : 'w') !== game.turn()) aiMove(); };
+  }
+
+  startApp();
+</script>
+</body>
+</html>
